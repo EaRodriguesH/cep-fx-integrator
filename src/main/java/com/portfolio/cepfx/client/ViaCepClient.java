@@ -12,6 +12,7 @@ import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 @Component
@@ -26,7 +27,7 @@ public class ViaCepClient {
     @Retryable(
             retryFor = UpstreamServiceException.class,
             maxAttemptsExpression = "${integrations.retry.max-attempts:3}",
-            backoff = @Backoff(delayExpression = "${integrations.retry.backoff-ms:250}")
+            backoff = @Backoff(delayExpression = "${integrations.retry.backoff-ms:250}", multiplier = 2.0)
     )
     public AddressResponse fetchByCep(String normalizedCep) {
         try {
@@ -54,13 +55,19 @@ public class ViaCepClient {
             }
             throw new UpstreamServiceException("Connection error calling ViaCEP", ex);
         } catch (RestClientResponseException ex) {
-            if (ex.getStatusCode().value() == 404) {
+            int status = ex.getStatusCode().value();
+            if (status == 404) {
                 throw new ResourceNotFoundException("CEP not found: " + normalizedCep);
+            }
+            if (status == 429) {
+                throw new UpstreamServiceException("ViaCEP rate-limited request (HTTP 429)", ex);
             }
             if (ex.getStatusCode().is4xxClientError()) {
                 throw new InvalidInputException("ViaCEP rejected CEP request: " + normalizedCep);
             }
-            throw new UpstreamServiceException("ViaCEP returned HTTP " + ex.getStatusCode().value(), ex);
+            throw new UpstreamServiceException("ViaCEP returned HTTP " + status, ex);
+        } catch (RestClientException ex) {
+            throw new UpstreamServiceException("Invalid or unreadable response from ViaCEP", ex);
         }
     }
 

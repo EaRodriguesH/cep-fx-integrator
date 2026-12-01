@@ -32,6 +32,8 @@ class CepFxIntegrationTest {
     private static final AtomicInteger cepOkCalls = new AtomicInteger();
     private static final AtomicInteger cepRetryCalls = new AtomicInteger();
     private static final AtomicInteger cepTimeoutCalls = new AtomicInteger();
+    private static final AtomicInteger cepRateLimitCalls = new AtomicInteger();
+    private static final AtomicInteger cepBadRequestCalls = new AtomicInteger();
     private static final AtomicInteger fxCalls = new AtomicInteger();
 
     @LocalServerPort
@@ -72,6 +74,14 @@ class CepFxIntegrationTest {
                     Thread.currentThread().interrupt();
                 }
                 respond(exchange, 200, "{\"cep\":\"30130-010\"}");
+            } else if (path.contains("40010000")) {
+                respondHtml(exchange, 200, "<html><body>Maintenance</body></html>");
+            } else if (path.contains("50010000")) {
+                cepRateLimitCalls.incrementAndGet();
+                respond(exchange, 429, "{\"error\":\"too many requests\"}");
+            } else if (path.contains("60010000")) {
+                cepBadRequestCalls.incrementAndGet();
+                respond(exchange, 400, "{\"error\":\"bad request\"}");
             } else {
                 respond(exchange, 404, "{}");
             }
@@ -118,6 +128,8 @@ class CepFxIntegrationTest {
         cepOkCalls.set(0);
         cepRetryCalls.set(0);
         cepTimeoutCalls.set(0);
+        cepRateLimitCalls.set(0);
+        cepBadRequestCalls.set(0);
         fxCalls.set(0);
         cacheManager.getCacheNames().forEach(name -> Objects.requireNonNull(cacheManager.getCache(name)).clear());
     }
@@ -210,9 +222,85 @@ class CepFxIntegrationTest {
         assertThat(fxCalls.get()).isEqualTo(1);
     }
 
+    @Test
+    void shouldReturn502WhenUpstreamReturnsMalformedHtmlOn200() {
+        given()
+                .when()
+                .get("/api/v1/cep/40010000")
+                .then()
+                .statusCode(502)
+                .body("title", equalTo("Upstream Service Error"));
+    }
+
+    @Test
+    void shouldRetry429AndReturn502WhileNotRetrying400() {
+        given()
+                .when()
+                .get("/api/v1/cep/50010000")
+                .then()
+                .statusCode(502)
+                .body("title", equalTo("Upstream Service Error"));
+        assertThat(cepRateLimitCalls.get()).isEqualTo(3);
+
+        given()
+                .when()
+                .get("/api/v1/cep/60010000")
+                .then()
+                .statusCode(400)
+                .body("title", equalTo("Invalid Input"));
+        assertThat(cepBadRequestCalls.get()).isEqualTo(1);
+    }
+
+    @Test
+    void shouldRejectJunkCharactersInCepAndHugeConversionAmountAndUnknownCurrency() {
+        given()
+                .when()
+                .get("/api/v1/cep/abc01001000xyz")
+                .then()
+                .statusCode(400)
+                .body("title", equalTo("Invalid Input"));
+
+        given()
+                .queryParam("from", "USD")
+                .queryParam("to", "BRL")
+                .queryParam("amount", "1e1000000")
+                .when()
+                .get("/api/v1/fx/convert")
+                .then()
+                .statusCode(400)
+                .body("title", equalTo("Invalid Input"));
+
+        given()
+                .queryParam("from", "ZZZ")
+                .queryParam("to", "ZZZ")
+                .when()
+                .get("/api/v1/fx/rate")
+                .then()
+                .statusCode(400)
+                .body("title", equalTo("Invalid Input"));
+
+        given()
+                .queryParam("from", "USD")
+                .queryParam("to", "EUR")
+                .when()
+                .get("/api/v1/fx/rate")
+                .then()
+                .statusCode(404)
+                .body("title", equalTo("Resource Not Found"));
+    }
+
     private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = exchange.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    private static void respondHtml(com.sun.net.httpserver.HttpExchange exchange, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().add("Content-Type", "text/html");
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream os = exchange.getResponseBody()) {
             os.write(bytes);

@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 
 @RestController
 @RequestMapping("/api/v1")
@@ -39,6 +40,9 @@ public class IntegrationController {
     ) {
         String normalizedFrom = fxRateService.normalizeCurrency(from, "from");
         String normalizedTo = fxRateService.normalizeCurrency(to, "to");
+        if (normalizedFrom.equals(normalizedTo)) {
+            return ResponseEntity.ok(new FxRateResponse(normalizedFrom, normalizedTo, BigDecimal.ONE, LocalDate.now()));
+        }
         return ResponseEntity.ok(fxRateService.getRate(normalizedFrom, normalizedTo));
     }
 
@@ -50,7 +54,10 @@ public class IntegrationController {
     ) {
         String normalizedFrom = fxRateService.normalizeCurrency(from, "from");
         String normalizedTo = fxRateService.normalizeCurrency(to, "to");
-        FxRateResponse rate = fxRateService.getRate(normalizedFrom, normalizedTo);
+        fxRateService.validateAmount(amount);
+        FxRateResponse rate = normalizedFrom.equals(normalizedTo)
+                ? new FxRateResponse(normalizedFrom, normalizedTo, BigDecimal.ONE, LocalDate.now())
+                : fxRateService.getRate(normalizedFrom, normalizedTo);
         return ResponseEntity.ok(fxRateService.convertWithRate(rate, amount));
     }
 }

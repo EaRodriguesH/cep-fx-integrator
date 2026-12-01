@@ -12,6 +12,7 @@ import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.math.BigDecimal;
@@ -30,7 +31,7 @@ public class FrankfurterFxClient {
     @Retryable(
             retryFor = UpstreamServiceException.class,
             maxAttemptsExpression = "${integrations.retry.max-attempts:3}",
-            backoff = @Backoff(delayExpression = "${integrations.retry.backoff-ms:250}")
+            backoff = @Backoff(delayExpression = "${integrations.retry.backoff-ms:250}", multiplier = 2.0)
     )
     public FxRateResponse fetchRate(String from, String to) {
         try {
@@ -54,13 +55,19 @@ public class FrankfurterFxClient {
             }
             throw new UpstreamServiceException("Connection error calling FX API", ex);
         } catch (RestClientResponseException ex) {
-            if (ex.getStatusCode().value() == 404) {
+            int status = ex.getStatusCode().value();
+            if (status == 404) {
                 throw new ResourceNotFoundException("Currency pair not supported: " + from + " -> " + to);
+            }
+            if (status == 429) {
+                throw new UpstreamServiceException("FX API rate-limited request (HTTP 429)", ex);
             }
             if (ex.getStatusCode().is4xxClientError()) {
                 throw new InvalidInputException("FX API rejected currency pair: " + from + " -> " + to);
             }
-            throw new UpstreamServiceException("FX API returned HTTP " + ex.getStatusCode().value(), ex);
+            throw new UpstreamServiceException("FX API returned HTTP " + status, ex);
+        } catch (RestClientException ex) {
+            throw new UpstreamServiceException("Invalid or unreadable response from FX API", ex);
         }
     }
 

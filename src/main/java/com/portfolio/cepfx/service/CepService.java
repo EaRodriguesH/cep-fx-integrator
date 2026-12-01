@@ -11,7 +11,7 @@ import java.util.regex.Pattern;
 @Service
 public class CepService {
 
-    private static final Pattern EIGHT_DIGITS = Pattern.compile("\\d{8}");
+    private static final Pattern VALID_CEP_FORMAT = Pattern.compile("^\\d{5}-?\\d{3}$");
     private final ViaCepClient viaCepClient;
 
     public CepService(ViaCepClient viaCepClient) {
@@ -22,14 +22,14 @@ public class CepService {
         if (rawCep == null) {
             throw new InvalidInputException("CEP is required");
         }
-        String digitsOnly = rawCep.replaceAll("[^0-9]", "");
-        if (!EIGHT_DIGITS.matcher(digitsOnly).matches()) {
-            throw new InvalidInputException("CEP must contain exactly 8 digits");
+        String trimmed = rawCep.trim();
+        if (!VALID_CEP_FORMAT.matcher(trimmed).matches()) {
+            throw new InvalidInputException("CEP must match 8 digits (e.g. 01001000 or 01001-000)");
         }
-        return digitsOnly;
+        return trimmed.replace("-", "");
     }
 
-    @Cacheable(cacheNames = "cep", key = "#normalizedCep")
+    @Cacheable(cacheNames = "cep", key = "#normalizedCep", sync = true)
     public AddressResponse lookupByNormalizedCep(String normalizedCep) {
         return viaCepClient.fetchByCep(normalizedCep);
     }
