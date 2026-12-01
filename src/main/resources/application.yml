@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: cep-fx-integrator
+
+integrations:
+  cep:
+    base-url: https://viacep.com.br
+  fx:
+    base-url: https://api.frankfurter.app
+  http:
+    connect-timeout-ms: 2000
+    read-timeout-ms: 3000
+  retry:
+    max-attempts: 3
+    backoff-ms: 250
+  cache:
+    cep-ttl-seconds: 600
+    fx-ttl-seconds: 300
+    max-size: 500
+
+server:
+  port: 8080
