@@ -3,7 +3,10 @@ package com.portfolio.cepfx.service;
 import com.portfolio.cepfx.client.ViaCepClient;
 import com.portfolio.cepfx.dto.AddressResponse;
 import com.portfolio.cepfx.exception.InvalidInputException;
-import org.springframework.cache.annotation.Cacheable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.support.NoOpCacheManager;
 import org.springframework.stereotype.Service;
 
 import java.util.regex.Pattern;
@@ -13,9 +16,17 @@ public class CepService {
 
     private static final Pattern VALID_CEP_FORMAT = Pattern.compile("^\\d{5}-?\\d{3}$");
     private final ViaCepClient viaCepClient;
+    private final CacheManager cacheManager;
+    private final SingleFlight<String, AddressResponse> singleFlight = new SingleFlight<>();
 
-    public CepService(ViaCepClient viaCepClient) {
+    @Autowired
+    public CepService(ViaCepClient viaCepClient, CacheManager cacheManager) {
         this.viaCepClient = viaCepClient;
+        this.cacheManager = cacheManager != null ? cacheManager : new NoOpCacheManager();
+    }
+
+    CepService(ViaCepClient viaCepClient) {
+        this(viaCepClient, new NoOpCacheManager());
     }
 
     public String normalizeAndValidate(String rawCep) {
@@ -29,8 +40,26 @@ public class CepService {
         return trimmed.replace("-", "");
     }
 
-    @Cacheable(cacheNames = "cep", key = "#normalizedCep", sync = true)
     public AddressResponse lookupByNormalizedCep(String normalizedCep) {
-        return viaCepClient.fetchByCep(normalizedCep);
+        Cache cache = cacheManager.getCache("cep");
+        if (cache != null) {
+            AddressResponse cached = cache.get(normalizedCep, AddressResponse.class);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        return singleFlight.execute(normalizedCep, () -> {
+            if (cache != null) {
+                AddressResponse cached = cache.get(normalizedCep, AddressResponse.class);
+                if (cached != null) {
+                    return cached;
+                }
+            }
+            AddressResponse fetched = viaCepClient.fetchByCep(normalizedCep);
+            if (cache != null && fetched != null) {
+                cache.put(normalizedCep, fetched);
+            }
+            return fetched;
+        });
     }
 }

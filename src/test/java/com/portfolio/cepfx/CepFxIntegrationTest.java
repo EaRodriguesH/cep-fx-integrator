@@ -17,8 +17,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.restassured.RestAssured.given;
@@ -82,6 +87,8 @@ class CepFxIntegrationTest {
             } else if (path.contains("60010000")) {
                 cepBadRequestCalls.incrementAndGet();
                 respond(exchange, 400, "{\"error\":\"bad request\"}");
+            } else if (path.contains("70010000")) {
+                respond(exchange, 200, "{}");
             } else {
                 respond(exchange, 404, "{}");
             }
@@ -287,6 +294,73 @@ class CepFxIntegrationTest {
                 .then()
                 .statusCode(404)
                 .body("title", equalTo("Resource Not Found"));
+    }
+
+    @Test
+    void shouldCoalesceConcurrentTimeoutFailuresWithoutSerializingOrBlockingOtherKeys() throws Exception {
+        int threads = 8;
+        CountDownLatch gate = new CountDownLatch(1);
+        List<Future<Integer>> futures = new ArrayList<>();
+        long startNanos = System.nanoTime();
+
+        try (ExecutorService executor = Executors.newFixedThreadPool(threads)) {
+            for (int i = 0; i < threads; i++) {
+                futures.add(executor.submit(() -> {
+                    gate.await();
+                    return given()
+                            .when()
+                            .get("/api/v1/cep/30130010")
+                            .then()
+                            .extract()
+                            .statusCode();
+                }));
+            }
+            gate.countDown();
+
+            for (Future<Integer> future : futures) {
+                assertThat(future.get()).isEqualTo(504);
+            }
+        }
+
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertThat(cepTimeoutCalls.get()).isEqualTo(3);
+        assertThat(elapsedMs).isLessThan(4000L);
+    }
+
+    @Test
+    void shouldRejectEmptyViaCepPayloadSubCentAmountAndFormat404And405AsProblemDetail() {
+        given()
+                .when()
+                .get("/api/v1/cep/70010000")
+                .then()
+                .statusCode(502)
+                .body("title", equalTo("Upstream Service Error"));
+
+        given()
+                .queryParam("from", "USD")
+                .queryParam("to", "BRL")
+                .queryParam("amount", "0.004")
+                .when()
+                .get("/api/v1/fx/convert")
+                .then()
+                .statusCode(400)
+                .body("title", equalTo("Invalid Input"));
+
+        given()
+                .when()
+                .get("/api/v1/unknown-endpoint")
+                .then()
+                .statusCode(404)
+                .body("status", equalTo(404))
+                .body("title", equalTo("Not Found"));
+
+        given()
+                .when()
+                .post("/api/v1/cep/01001000")
+                .then()
+                .statusCode(405)
+                .body("status", equalTo(405))
+                .body("title", equalTo("Method Not Allowed"));
     }
 
     private static void respond(com.sun.net.httpserver.HttpExchange exchange, int status, String body) throws IOException {

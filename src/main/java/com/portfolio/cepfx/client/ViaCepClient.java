@@ -42,6 +42,10 @@ public class ViaCepClient {
             if (Boolean.TRUE.equals(payload.erro())) {
                 throw new ResourceNotFoundException("CEP not found: " + normalizedCep);
             }
+            if (payload.cep() == null || payload.cep().isBlank()
+                    || payload.localidade() == null || payload.localidade().isBlank()) {
+                throw new UpstreamServiceException("Incomplete address payload from ViaCEP");
+            }
             return new AddressResponse(
                     payload.cep(),
                     payload.logradouro(),

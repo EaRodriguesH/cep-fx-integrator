@@ -4,7 +4,10 @@ import com.portfolio.cepfx.client.FrankfurterFxClient;
 import com.portfolio.cepfx.dto.FxConversionResponse;
 import com.portfolio.cepfx.dto.FxRateResponse;
 import com.portfolio.cepfx.exception.InvalidInputException;
-import org.springframework.cache.annotation.Cacheable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.support.NoOpCacheManager;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -21,10 +24,19 @@ public class FxRateService {
     private static final BigDecimal MAX_AMOUNT = new BigDecimal("1000000000.00");
     private static final int MAX_INTEGER_DIGITS = 10;
     private static final int MAX_FRACTION_DIGITS = 6;
-    private final FrankfurterFxClient fxClient;
 
-    public FxRateService(FrankfurterFxClient fxClient) {
+    private final FrankfurterFxClient fxClient;
+    private final CacheManager cacheManager;
+    private final SingleFlight<String, FxRateResponse> singleFlight = new SingleFlight<>();
+
+    @Autowired
+    public FxRateService(FrankfurterFxClient fxClient, CacheManager cacheManager) {
         this.fxClient = fxClient;
+        this.cacheManager = cacheManager != null ? cacheManager : new NoOpCacheManager();
+    }
+
+    FxRateService(FrankfurterFxClient fxClient) {
+        this(fxClient, new NoOpCacheManager());
     }
 
     public String normalizeCurrency(String code, String fieldName) {
@@ -43,12 +55,31 @@ public class FxRateService {
         return upper;
     }
 
-    @Cacheable(cacheNames = "fx", key = "#from + '->' + #to", sync = true)
     public FxRateResponse getRate(String from, String to) {
         if (from.equals(to)) {
             return new FxRateResponse(from, to, BigDecimal.ONE, LocalDate.now());
         }
-        return fxClient.fetchRate(from, to);
+        String cacheKey = from + "->" + to;
+        Cache cache = cacheManager.getCache("fx");
+        if (cache != null) {
+            FxRateResponse cached = cache.get(cacheKey, FxRateResponse.class);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        return singleFlight.execute(cacheKey, () -> {
+            if (cache != null) {
+                FxRateResponse cached = cache.get(cacheKey, FxRateResponse.class);
+                if (cached != null) {
+                    return cached;
+                }
+            }
+            FxRateResponse fetched = fxClient.fetchRate(from, to);
+            if (cache != null && fetched != null) {
+                cache.put(cacheKey, fetched);
+            }
+            return fetched;
+        });
     }
 
     public void validateAmount(BigDecimal amount) {
@@ -59,6 +90,9 @@ public class FxRateService {
         if (integerDigits > MAX_INTEGER_DIGITS || amount.scale() > MAX_FRACTION_DIGITS
                 || amount.compareTo(MAX_AMOUNT) > 0) {
             throw new InvalidInputException("Amount must be at most 1000000000.00 with up to 6 decimal places");
+        }
+        if (amount.setScale(2, RoundingMode.HALF_UP).signum() <= 0) {
+            throw new InvalidInputException("Amount must be at least 0.01 after rounding");
         }
     }
 
